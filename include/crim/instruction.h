@@ -17,6 +17,16 @@
 
 namespace crim {
 
+struct AvxInfo {
+    uint16_t vector_length = 0;
+    MaskMode mask_mode = MaskMode::INVALID;
+    Register mask = Register::NONE;
+    RoundingMode rounding = RoundingMode::INVALID;
+    bool has_zeroing = false;
+    bool has_broadcast = false;
+    bool has_sae = false;
+};
+
 class Instruction {
 public:
     struct Data {
@@ -25,6 +35,9 @@ public:
         crim::Mnemonic mnemonic = crim::Mnemonic::INVALID;
         crim::Category category = crim::Category::INVALID;
         MachineMode mode = MachineMode::LONG_64;
+        DecoderFeatures features = DecoderFeature::ALL;
+        crim::Encoding encoding = crim::Encoding::LEGACY;
+        AvxInfo avx{};
         Attributes attributes = 0;
         uint8_t operand_count = 0;
         uint8_t visible_operand_count = 0;
@@ -56,6 +69,17 @@ public:
     std::span<const uint8_t> Bytes() const { return { data_.bytes.data(), data_.length }; }
     uint8_t Opcode() const { return data_.opcode; }
     MachineMode Mode() const { return data_.mode; }
+    DecoderFeatures Features() const { return data_.features; }
+    crim::Encoding Encoding() const { return data_.encoding; }
+    bool IsEncoding(crim::Encoding encoding) const { return data_.encoding == encoding; }
+    const AvxInfo& Avx() const { return data_.avx; }
+    uint16_t VectorLength() const { return data_.avx.vector_length; }
+    Register MaskRegister() const { return data_.avx.mask; }
+    bool HasWriteMask() const { return data_.avx.mask != Register::NONE && data_.avx.mask != Register::K0; }
+    bool HasZeroingMask() const { return data_.avx.has_zeroing; }
+    bool HasBroadcast() const { return data_.avx.has_broadcast; }
+    RoundingMode Rounding() const { return data_.avx.rounding; }
+    bool HasSae() const { return data_.avx.has_sae; }
     uint8_t OperandWidth() const { return data_.operand_width; }
     uint8_t AddressWidth() const { return data_.address_width; }
     uint8_t StackWidth() const { return data_.stack_width; }
@@ -156,7 +180,7 @@ private:
 
 Instruction DecodeInstruction(uint64_t address, MachineMode mode = MachineMode::LONG_64);
 Instruction DecodeInstruction(std::span<const uint8_t> bytes, uint64_t ip = 0,
-    MachineMode mode = MachineMode::LONG_64);
+    MachineMode mode = MachineMode::LONG_64, DecoderFeatures features = DecoderFeature::ALL);
 
 std::vector<Instruction> DecodeInstructions(uint64_t address, size_t count,
     MachineMode mode = MachineMode::LONG_64);

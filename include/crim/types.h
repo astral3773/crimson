@@ -16,6 +16,21 @@ enum class MachineMode : uint8_t {
     LEGACY_32,
 };
 
+using DecoderFeatures = uint8_t;
+
+struct DecoderFeature {
+    enum : DecoderFeatures {
+        MPX = 1u << 0,
+        CET = 1u << 1,
+        LZCNT = 1u << 2,
+        TZCNT = 1u << 3,
+        WBNOINVD = 1u << 4,
+        CLDEMOTE = 1u << 5,
+        IPREFETCH = 1u << 6,
+        ALL = MPX | CET | LZCNT | TZCNT | WBNOINVD | CLDEMOTE | IPREFETCH,
+    };
+};
+
 enum class OperandType : uint8_t {
     UNUSED,
     REGISTER,
@@ -29,6 +44,92 @@ enum class OperandVisibility : uint8_t {
     EXPLICIT,
     IMPLICIT,
     HIDDEN,
+};
+
+enum class OperandEncoding : uint8_t {
+    NONE,
+    MODRM_REG,
+    MODRM_RM,
+    OPCODE,
+    NDSNDD,
+    IS4,
+    MASK,
+    DISP8,
+    DISP16,
+    DISP32,
+    DISP64,
+    DISP16_32_64,
+    DISP32_32_64,
+    DISP16_32_32,
+    UIMM8,
+    UIMM16,
+    UIMM32,
+    UIMM64,
+    UIMM16_32_64,
+    UIMM32_32_64,
+    UIMM16_32_32,
+    SIMM8,
+    SIMM16,
+    SIMM32,
+    SIMM64,
+    SIMM16_32_64,
+    SIMM32_32_64,
+    SIMM16_32_32,
+    JIMM8,
+    JIMM16,
+    JIMM32,
+    JIMM64,
+    JIMM16_32_64,
+    JIMM32_32_64,
+    JIMM16_32_32,
+};
+
+enum class MemoryType : uint8_t {
+    INVALID,
+    MEM,
+    AGEN,
+    MIB,
+    VSIB,
+};
+
+enum class ElementType : uint8_t {
+    INVALID,
+    STRUCT,
+    UINT,
+    INT,
+    FLOAT16,
+    FLOAT32,
+    FLOAT64,
+    FLOAT80,
+    BFLOAT16,
+    LONGBCD,
+    CC,
+};
+
+enum class Encoding : uint8_t {
+    LEGACY,
+    AMD_3DNOW,
+    XOP,
+    VEX,
+    EVEX,
+    MVEX,
+};
+
+enum class MaskMode : uint8_t {
+    INVALID,
+    DISABLED,
+    MERGING,
+    ZEROING,
+    CONTROL,
+    CONTROL_ZEROING,
+};
+
+enum class RoundingMode : uint8_t {
+    INVALID,
+    RN,
+    RD,
+    RU,
+    RZ,
 };
 
 enum class RegClass : uint8_t {

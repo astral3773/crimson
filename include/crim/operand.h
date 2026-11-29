@@ -15,6 +15,11 @@ public:
         OperandType type = OperandType::UNUSED;
         OperandVisibility visibility = OperandVisibility::INVALID;
         OperandActions actions = 0;
+        OperandEncoding encoding = OperandEncoding::NONE;
+        MemoryType memory_type = MemoryType::INVALID;
+        ElementType element_type = ElementType::INVALID;
+        uint16_t element_size = 0;
+        uint16_t element_count = 0;
         uint16_t size = 0;
         crim::Register reg = crim::Register::NONE;
         crim::Register segment = crim::Register::NONE;
@@ -38,7 +43,11 @@ public:
     OperandType Type() const { return data_.type; }
     OperandVisibility Visibility() const { return data_.visibility; }
     OperandActions Actions() const { return data_.actions; }
+    OperandEncoding Encoding() const { return data_.encoding; }
     uint16_t Size() const { return data_.size; }
+    ElementType GetElementType() const { return data_.element_type; }
+    uint16_t ElementSize() const { return data_.element_size; }
+    uint16_t ElementCount() const { return data_.element_count; }
 
     bool IsUnused() const { return data_.type == OperandType::UNUSED; }
     bool IsRegister() const { return data_.type == OperandType::REGISTER; }
@@ -50,6 +59,11 @@ public:
     bool IsImplicit() const { return data_.visibility == OperandVisibility::IMPLICIT; }
     bool IsHidden() const { return data_.visibility == OperandVisibility::HIDDEN; }
     bool IsVisible() const { return IsExplicit() || IsImplicit(); }
+
+    bool IsWriteMask() const { return data_.encoding == OperandEncoding::MASK; }
+    bool IsAddressOnly() const { return IsMemory() && data_.memory_type == MemoryType::AGEN; }
+    bool IsVectorIndexed() const { return IsMemory() && data_.memory_type == MemoryType::VSIB; }
+    MemoryType GetMemoryType() const { return data_.memory_type; }
 
     bool IsRead() const { return (data_.actions & OperandAction::MASK_READ) != 0; }
     bool IsWritten() const { return (data_.actions & OperandAction::MASK_WRITE) != 0; }

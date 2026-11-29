@@ -17,8 +17,9 @@ struct RawInstruction {
 };
 
 ZydisMachineMode ToZydis(MachineMode mode);
-bool DecodeRaw(const uint8_t* data, size_t size, MachineMode mode, RawInstruction& raw);
-Instruction Decode(const uint8_t* data, size_t size, uint64_t ip, MachineMode mode);
+bool DecodeRaw(const uint8_t* data, size_t size, MachineMode mode, DecoderFeatures features, RawInstruction& raw);
+Instruction Decode(const uint8_t* data, size_t size, uint64_t ip, MachineMode mode,
+    DecoderFeatures features = DecoderFeature::ALL);
 std::string Format(const Instruction& instruction);
 
 }

@@ -24,6 +24,13 @@ static_assert(CpuFlag::OF == ZYDIS_CPUFLAG_OF);
 static_assert(CpuFlag::ID == ZYDIS_CPUFLAG_ID);
 static_assert(Attribute::IS_RELATIVE == ZYDIS_ATTRIB_IS_RELATIVE);
 static_assert(Attribute::HAS_EVEX_B == ZYDIS_ATTRIB_HAS_EVEX_B);
+static_assert(static_cast<int>(OperandEncoding::MASK) == ZYDIS_OPERAND_ENCODING_MASK);
+static_assert(static_cast<int>(OperandEncoding::JIMM16_32_32) == ZYDIS_OPERAND_ENCODING_MAX_VALUE);
+static_assert(static_cast<int>(MemoryType::VSIB) == ZYDIS_MEMOP_TYPE_VSIB);
+static_assert(static_cast<int>(ElementType::CC) == ZYDIS_ELEMENT_TYPE_CC);
+static_assert(static_cast<int>(Encoding::MVEX) == ZYDIS_INSTRUCTION_ENCODING_MVEX);
+static_assert(static_cast<int>(MaskMode::CONTROL_ZEROING) == ZYDIS_MASK_MODE_CONTROL_ZEROING);
+static_assert(static_cast<int>(RoundingMode::RZ) == ZYDIS_ROUNDING_MODE_RZ);
 static_assert(kMaxOperandCount == ZYDIS_MAX_OPERAND_COUNT);
 static_assert(kMaxInstructionLength == ZYDIS_MAX_INSTRUCTION_LENGTH);
 
@@ -40,7 +47,7 @@ ZydisMachineMode ToZydis(MachineMode mode) {
     }
 }
 
-bool DecodeRaw(const uint8_t* data, size_t size, MachineMode mode, RawInstruction& raw) {
+bool DecodeRaw(const uint8_t* data, size_t size, MachineMode mode, DecoderFeatures features, RawInstruction& raw) {
     if (!data || !size) {
         return false;
     }
@@ -52,12 +59,39 @@ bool DecodeRaw(const uint8_t* data, size_t size, MachineMode mode, RawInstructio
         return false;
     }
 
+    static constexpr struct {
+        DecoderFeatures feature;
+        ZydisDecoderMode mode;
+    } kFeatureModes[] = {
+        { DecoderFeature::MPX, ZYDIS_DECODER_MODE_MPX },
+        { DecoderFeature::CET, ZYDIS_DECODER_MODE_CET },
+        { DecoderFeature::LZCNT, ZYDIS_DECODER_MODE_LZCNT },
+        { DecoderFeature::TZCNT, ZYDIS_DECODER_MODE_TZCNT },
+        { DecoderFeature::WBNOINVD, ZYDIS_DECODER_MODE_WBNOINVD },
+        { DecoderFeature::CLDEMOTE, ZYDIS_DECODER_MODE_CLDEMOTE },
+        { DecoderFeature::IPREFETCH, ZYDIS_DECODER_MODE_IPREFETCH },
+    };
+    for (const auto& entry : kFeatureModes) {
+        if (features & entry.feature) {
+            continue;
+        }
+
+        if (!ZYAN_SUCCESS(ZydisDecoderEnableMode(&decoder, entry.mode, ZYAN_FALSE))) {
+            return false;
+        }
+    }
+
     return ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, data, size, &raw.instruction, raw.operands));
 }
 
-Instruction Decode(const uint8_t* data, size_t size, uint64_t ip, MachineMode mode) {
+bool HasDisplacementOnlySib(const ZydisDecodedInstruction& instruction) {
+    return (instruction.attributes & ZYDIS_ATTRIB_HAS_SIB) != 0 && instruction.raw.modrm.mod == 0 &&
+        instruction.raw.sib.base == 5;
+}
+
+Instruction Decode(const uint8_t* data, size_t size, uint64_t ip, MachineMode mode, DecoderFeatures features) {
     RawInstruction raw;
-    if (!DecodeRaw(data, (std::min)(size, kMaxInstructionLength), mode, raw)) {
+    if (!DecodeRaw(data, (std::min)(size, kMaxInstructionLength), mode, features, raw)) {
         return Instruction{};
     }
 
@@ -69,6 +103,17 @@ Instruction Decode(const uint8_t* data, size_t size, uint64_t ip, MachineMode mo
     data_out.mnemonic = static_cast<Mnemonic>(source.mnemonic);
     data_out.category = static_cast<Category>(source.meta.category);
     data_out.mode = mode;
+    data_out.features = features;
+    data_out.encoding = static_cast<Encoding>(source.encoding);
+    data_out.avx.vector_length = source.avx.vector_length;
+    data_out.avx.mask_mode = static_cast<MaskMode>(source.avx.mask.mode);
+    data_out.avx.mask = static_cast<Register>(source.avx.mask.reg);
+    data_out.avx.rounding = static_cast<RoundingMode>(source.avx.rounding.mode);
+    data_out.avx.has_zeroing =
+        source.encoding == ZYDIS_INSTRUCTION_ENCODING_EVEX && source.raw.evex.z != 0;
+    data_out.avx.has_broadcast =
+        source.avx.broadcast.mode != ZYDIS_BROADCAST_MODE_INVALID && !source.avx.broadcast.is_static;
+    data_out.avx.has_sae = source.avx.has_sae != 0;
     data_out.attributes = source.attributes;
     data_out.operand_count = source.operand_count;
     data_out.visible_operand_count = source.operand_count_visible;
@@ -94,6 +139,10 @@ Instruction Decode(const uint8_t* data, size_t size, uint64_t ip, MachineMode mo
         out.type = static_cast<OperandType>(operand.type);
         out.visibility = static_cast<OperandVisibility>(operand.visibility);
         out.actions = static_cast<OperandActions>(operand.actions);
+        out.encoding = static_cast<OperandEncoding>(operand.encoding);
+        out.element_type = static_cast<ElementType>(operand.element_type);
+        out.element_size = operand.element_size;
+        out.element_count = operand.element_count;
         out.size = operand.size;
 
         switch (operand.type) {
@@ -101,12 +150,18 @@ Instruction Decode(const uint8_t* data, size_t size, uint64_t ip, MachineMode mo
             out.reg = static_cast<Register>(operand.reg.value);
             break;
         case ZYDIS_OPERAND_TYPE_MEMORY:
+            out.memory_type = static_cast<MemoryType>(operand.mem.type);
             out.segment = static_cast<Register>(operand.mem.segment);
             out.base = static_cast<Register>(operand.mem.base);
             out.index = static_cast<Register>(operand.mem.index);
             out.scale = operand.mem.scale;
             out.has_displacement = operand.mem.disp.has_displacement != 0;
             out.displacement = operand.mem.disp.value;
+            if (operand.mem.base == ZYDIS_REGISTER_R13D && HasDisplacementOnlySib(source)) {
+                out.base = Register::NONE;
+                out.has_displacement = true;
+                out.displacement = source.raw.disp.value;
+            }
             break;
         case ZYDIS_OPERAND_TYPE_POINTER:
             out.pointer_segment = operand.ptr.segment;
@@ -144,7 +199,7 @@ std::string Format(const Instruction& instruction) {
 
     RawInstruction raw;
     const auto bytes = instruction.Bytes();
-    if (!DecodeRaw(bytes.data(), bytes.size(), instruction.Mode(), raw)) {
+    if (!DecodeRaw(bytes.data(), bytes.size(), instruction.Mode(), instruction.Features(), raw)) {
         return {};
     }
 
@@ -505,8 +560,9 @@ Instruction DecodeInstruction(uint64_t address, MachineMode mode) {
     return detail::Decode(reinterpret_cast<const uint8_t*>(address), kMaxInstructionLength, address, mode);
 }
 
-Instruction DecodeInstruction(std::span<const uint8_t> bytes, uint64_t ip, MachineMode mode) {
-    return detail::Decode(bytes.data(), bytes.size(), ip, mode);
+Instruction DecodeInstruction(std::span<const uint8_t> bytes, uint64_t ip, MachineMode mode,
+    DecoderFeatures features) {
+    return detail::Decode(bytes.data(), bytes.size(), ip, mode, features);
 }
 
 std::vector<Instruction> DecodeInstructions(uint64_t address, size_t count, MachineMode mode) {
