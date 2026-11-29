@@ -47,46 +47,49 @@ ZydisMachineMode ToZydis(MachineMode mode) {
     }
 }
 
-bool DecodeRaw(const uint8_t* data, size_t size, MachineMode mode, DecoderFeatures features, RawInstruction& raw) {
-    if (!data || !size) {
-        return false;
-    }
-
-    ZydisDecoder decoder;
-    const ZydisStackWidth stack_width =
-        mode == MachineMode::LONG_64 ? ZYDIS_STACK_WIDTH_64 : ZYDIS_STACK_WIDTH_32;
-    if (!ZYAN_SUCCESS(ZydisDecoderInit(&decoder, ToZydis(mode), stack_width))) {
-        return false;
-    }
+static ZydisDecoder MakeDecoder(MachineMode mode, DecoderFeatures features) {
+    ZydisDecoder decoder{ToZydis(mode), mode == MachineMode::LONG_64 ? ZYDIS_STACK_WIDTH_64 : ZYDIS_STACK_WIDTH_32,
+                         (1u << ZYDIS_DECODER_MODE_MPX) | (1u << ZYDIS_DECODER_MODE_CET) |
+                             (1u << ZYDIS_DECODER_MODE_LZCNT) | (1u << ZYDIS_DECODER_MODE_TZCNT) |
+                             (1u << ZYDIS_DECODER_MODE_CLDEMOTE) | (1u << ZYDIS_DECODER_MODE_IPREFETCH)};
 
     static constexpr struct {
         DecoderFeatures feature;
         ZydisDecoderMode mode;
     } kFeatureModes[] = {
-        { DecoderFeature::MPX, ZYDIS_DECODER_MODE_MPX },
-        { DecoderFeature::CET, ZYDIS_DECODER_MODE_CET },
-        { DecoderFeature::LZCNT, ZYDIS_DECODER_MODE_LZCNT },
-        { DecoderFeature::TZCNT, ZYDIS_DECODER_MODE_TZCNT },
-        { DecoderFeature::WBNOINVD, ZYDIS_DECODER_MODE_WBNOINVD },
-        { DecoderFeature::CLDEMOTE, ZYDIS_DECODER_MODE_CLDEMOTE },
-        { DecoderFeature::IPREFETCH, ZYDIS_DECODER_MODE_IPREFETCH },
+        {DecoderFeature::MPX, ZYDIS_DECODER_MODE_MPX},
+        {DecoderFeature::CET, ZYDIS_DECODER_MODE_CET},
+        {DecoderFeature::LZCNT, ZYDIS_DECODER_MODE_LZCNT},
+        {DecoderFeature::TZCNT, ZYDIS_DECODER_MODE_TZCNT},
+        {DecoderFeature::WBNOINVD, ZYDIS_DECODER_MODE_WBNOINVD},
+        {DecoderFeature::CLDEMOTE, ZYDIS_DECODER_MODE_CLDEMOTE},
+        {DecoderFeature::IPREFETCH, ZYDIS_DECODER_MODE_IPREFETCH},
     };
-    for (const auto& entry : kFeatureModes) {
-        if (features & entry.feature) {
-            continue;
+    if (features != DecoderFeature::ALL)
+        for (const auto& entry : kFeatureModes) {
+            if (features & entry.feature) {
+                continue;
+            }
+
+            decoder.decoder_mode &= ~(1u << entry.mode);
         }
 
-        if (!ZYAN_SUCCESS(ZydisDecoderEnableMode(&decoder, entry.mode, ZYAN_FALSE))) {
-            return false;
-        }
+    return decoder;
+}
+
+bool DecodeRaw(const uint8_t* data, size_t size, MachineMode mode, DecoderFeatures features, RawInstruction& raw) {
+    if (!data || !size) {
+        return false;
     }
+
+    const ZydisDecoder decoder = MakeDecoder(mode, features);
 
     return ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, data, size, &raw.instruction, raw.operands));
 }
 
 bool HasDisplacementOnlySib(const ZydisDecodedInstruction& instruction) {
     return (instruction.attributes & ZYDIS_ATTRIB_HAS_SIB) != 0 && instruction.raw.modrm.mod == 0 &&
-        instruction.raw.sib.base == 5;
+           instruction.raw.sib.base == 5;
 }
 
 Instruction Decode(const uint8_t* data, size_t size, uint64_t ip, MachineMode mode, DecoderFeatures features) {
@@ -109,8 +112,7 @@ Instruction Decode(const uint8_t* data, size_t size, uint64_t ip, MachineMode mo
     data_out.avx.mask_mode = static_cast<MaskMode>(source.avx.mask.mode);
     data_out.avx.mask = static_cast<Register>(source.avx.mask.reg);
     data_out.avx.rounding = static_cast<RoundingMode>(source.avx.rounding.mode);
-    data_out.avx.has_zeroing =
-        source.encoding == ZYDIS_INSTRUCTION_ENCODING_EVEX && source.raw.evex.z != 0;
+    data_out.avx.has_zeroing = source.encoding == ZYDIS_INSTRUCTION_ENCODING_EVEX && source.raw.evex.z != 0;
     data_out.avx.has_broadcast =
         source.avx.broadcast.mode != ZYDIS_BROADCAST_MODE_INVALID && !source.avx.broadcast.is_static;
     data_out.avx.has_sae = source.avx.has_sae != 0;
@@ -177,7 +179,7 @@ Instruction Decode(const uint8_t* data, size_t size, uint64_t ip, MachineMode mo
         }
 
         const bool can_resolve = operand.type == ZYDIS_OPERAND_TYPE_MEMORY ||
-            (operand.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && operand.imm.is_relative);
+                                 (operand.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && operand.imm.is_relative);
         if (can_resolve) {
             ZyanU64 target = 0;
             if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&source, &operand, ip, &target))) {
@@ -210,7 +212,8 @@ std::string Format(const Instruction& instruction) {
 
     char buffer[256];
     if (!ZYAN_SUCCESS(ZydisFormatterFormatInstruction(&formatter, &raw.instruction, raw.operands,
-        raw.instruction.operand_count_visible, buffer, sizeof(buffer), instruction.Ip(), ZYAN_NULL))) {
+                                                      raw.instruction.operand_count_visible, buffer, sizeof(buffer),
+                                                      instruction.Ip(), ZYAN_NULL))) {
         return {};
     }
 
@@ -285,9 +288,8 @@ std::vector<crim::Register> Operand::Registers() const {
 
     if (IsRegister()) {
         result.push_back(data_.reg);
-    }
-    else if (IsMemory()) {
-        for (const crim::Register reg : { data_.base, data_.index, data_.segment }) {
+    } else if (IsMemory()) {
+        for (const crim::Register reg : {data_.base, data_.index, data_.segment}) {
             if (reg != crim::Register::NONE) {
                 result.push_back(reg);
             }
@@ -306,15 +308,12 @@ bool Operand::operator==(const Operand& other) const {
     case OperandType::REGISTER:
         return data_.reg == other.data_.reg;
     case OperandType::MEMORY:
-        return data_.segment == other.data_.segment &&
-            data_.base == other.data_.base &&
-            data_.index == other.data_.index &&
-            data_.scale == other.data_.scale &&
-            data_.has_displacement == other.data_.has_displacement &&
-            data_.displacement == other.data_.displacement;
+        return data_.segment == other.data_.segment && data_.base == other.data_.base &&
+               data_.index == other.data_.index && data_.scale == other.data_.scale &&
+               data_.has_displacement == other.data_.has_displacement && data_.displacement == other.data_.displacement;
     case OperandType::POINTER:
         return data_.pointer_segment == other.data_.pointer_segment &&
-            data_.pointer_offset == other.data_.pointer_offset;
+               data_.pointer_offset == other.data_.pointer_offset;
     case OperandType::IMMEDIATE:
         return data_.immediate == other.data_.immediate;
     default:
@@ -434,19 +433,18 @@ bool Instruction::IsControlFlow() const {
 }
 
 bool Instruction::IsNop() const {
-    return data_.mnemonic == crim::Mnemonic::NOP ||
-        data_.category == crim::Category::NOP ||
-        data_.category == crim::Category::WIDENOP;
+    return data_.mnemonic == crim::Mnemonic::NOP || data_.category == crim::Category::NOP ||
+           data_.category == crim::Category::WIDENOP;
 }
 
 bool Instruction::IsStackAllocation() const {
     return data_.mnemonic == crim::Mnemonic::SUB &&
-        (Operand(0).IsRegister(crim::Register::RSP) || Operand(0).IsRegister(crim::Register::ESP));
+           (Operand(0).IsRegister(crim::Register::RSP) || Operand(0).IsRegister(crim::Register::ESP));
 }
 
 bool Instruction::IsStackDeallocation() const {
     return data_.mnemonic == crim::Mnemonic::ADD &&
-        (Operand(0).IsRegister(crim::Register::RSP) || Operand(0).IsRegister(crim::Register::ESP));
+           (Operand(0).IsRegister(crim::Register::RSP) || Operand(0).IsRegister(crim::Register::ESP));
 }
 
 bool Instruction::IsRipRelative() const {
@@ -483,8 +481,7 @@ std::vector<crim::Register> Instruction::Registers(bool include_memory) const {
     for (const crim::Operand& operand : VisibleOperands()) {
         if (operand.IsRegister()) {
             result.push_back(operand.Register());
-        }
-        else if (include_memory && operand.IsMemory()) {
+        } else if (include_memory && operand.IsMemory()) {
             for (const crim::Register reg : operand.Registers()) {
                 result.push_back(reg);
             }
@@ -500,8 +497,7 @@ std::vector<crim::Register> Instruction::ReadRegisters() const {
     for (const crim::Operand& operand : Operands()) {
         if (operand.IsRegister() && operand.IsRead()) {
             PushUnique(result, operand.Register());
-        }
-        else if (operand.IsMemory()) {
+        } else if (operand.IsMemory()) {
             PushUnique(result, operand.Base());
             PushUnique(result, operand.Index());
         }
@@ -556,49 +552,78 @@ std::string Instruction::ToString() const {
     return detail::Format(*this);
 }
 
-Instruction DecodeInstruction(uint64_t address, MachineMode mode) {
+Instruction Decode(uint64_t address, MachineMode mode) {
     return detail::Decode(reinterpret_cast<const uint8_t*>(address), kMaxInstructionLength, address, mode);
 }
 
-Instruction DecodeInstruction(std::span<const uint8_t> bytes, uint64_t ip, MachineMode mode,
-    DecoderFeatures features) {
+Instruction Decode(std::span<const uint8_t> bytes, uint64_t ip, MachineMode mode, DecoderFeatures features) {
     return detail::Decode(bytes.data(), bytes.size(), ip, mode, features);
 }
 
-std::vector<Instruction> DecodeInstructions(uint64_t address, size_t count, MachineMode mode) {
-    std::vector<Instruction> result;
-    result.reserve(count);
-
-    uint64_t cursor = address;
-    for (size_t i = 0; i < count; ++i) {
-        Instruction instruction = DecodeInstruction(cursor, mode);
-        if (!instruction) {
-            break;
-        }
-
-        cursor = instruction.NextIp();
-        result.push_back(instruction);
+static bool DecodeReferences(const ZydisDecoder& decoder, const ZydisDecoder& minimal, std::span<const uint8_t> bytes,
+                             uint64_t ip, References& result) {
+    result = {};
+    if (bytes.empty())
+        return false;
+    ZydisDecoderContext context;
+    ZydisDecodedInstruction instruction;
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(&minimal, &context, bytes.data(), bytes.size(), &instruction))) {
+        return false;
     }
-
-    return result;
+    result.length = instruction.length;
+    result.mnemonic = static_cast<Mnemonic>(instruction.mnemonic);
+    if (!(instruction.attributes & ZYDIS_ATTRIB_IS_RELATIVE) && !instruction.raw.disp.size)
+        return true;
+    if (instruction.encoding != ZYDIS_INSTRUCTION_ENCODING_LEGACY &&
+        !ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(&decoder, &context, bytes.data(), bytes.size(), &instruction))) {
+        result = {};
+        return false;
+    }
+    const uint8_t count = (std::min)(instruction.operand_count_visible, uint8_t{2});
+    ZydisDecodedOperand operands[2];
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeOperands(&decoder, &context, &instruction, operands, count))) {
+        result = {};
+        return false;
+    }
+    for (uint8_t i = 0; i < count; ++i) {
+        const auto& operand = operands[i];
+        if (operand.type != ZYDIS_OPERAND_TYPE_MEMORY &&
+            !(operand.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && operand.imm.is_relative))
+            continue;
+        ZyanU64 target = 0;
+        if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&instruction, &operand, ip, &target)))
+            result.targets[i] = target;
+    }
+    return true;
 }
 
-std::vector<Instruction> DecodeInstructions(std::span<const uint8_t> bytes, uint64_t ip, size_t count,
-    MachineMode mode) {
-    std::vector<Instruction> result;
+bool Decode(std::span<const uint8_t> bytes, uint64_t ip, References& result, MachineMode mode,
+            DecoderFeatures features) {
+    const auto decoder = detail::MakeDecoder(mode, features);
+    auto minimal = decoder;
+    minimal.decoder_mode |= 1u << ZYDIS_DECODER_MODE_MINIMAL;
+    return DecodeReferences(decoder, minimal, bytes, ip, result);
+}
 
+size_t Decode(std::span<const uint8_t> bytes, uint64_t ip,
+              const std::function<bool(uint64_t, const References&)>& callback, size_t limit, MachineMode mode,
+              DecoderFeatures features) {
+    const auto decoder = detail::MakeDecoder(mode, features);
+    auto minimal = decoder;
+    minimal.decoder_mode |= 1u << ZYDIS_DECODER_MODE_MINIMAL;
     size_t offset = 0;
-    while (offset < bytes.size() && result.size() < count) {
-        Instruction instruction = DecodeInstruction(bytes.subspan(offset), ip + offset, mode);
-        if (!instruction) {
-            break;
+    while (offset < bytes.size() && offset < limit) {
+        References references;
+        const uint64_t address = ip + offset;
+        if (!DecodeReferences(decoder, minimal, bytes.subspan(offset), address, references)) {
+            ++offset;
+            continue;
         }
-
-        offset += instruction.Length();
-        result.push_back(instruction);
+        offset += references.length;
+        if ((references.targets[0] || references.targets[1]) && !callback(address, references))
+            break;
     }
-
-    return result;
+    return offset;
 }
 
 uint64_t CalcBranchTarget(const Instruction& instruction, Mnemonic mnemonic) {
@@ -614,7 +639,7 @@ uint64_t CalcBranchTarget(const Instruction& instruction, Mnemonic mnemonic) {
 }
 
 uint64_t CalcBranchTarget(uint64_t address, Mnemonic mnemonic) {
-    return CalcBranchTarget(DecodeInstruction(address), mnemonic);
+    return CalcBranchTarget(Decode(address), mnemonic);
 }
 
 }

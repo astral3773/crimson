@@ -11,39 +11,28 @@ using crim::Register;
 
 static int failures = 0;
 
-#define CHECK(expression) \
-    do { \
-        if (!(expression)) { \
-            ++failures; \
-            std::printf("FAILED line %d: %s\n", __LINE__, #expression); \
-        } \
+#define CHECK(expression)                                                                                              \
+    do {                                                                                                               \
+        if (!(expression)) {                                                                                           \
+            ++failures;                                                                                                \
+            std::printf("FAILED line %d: %s\n", __LINE__, #expression);                                                \
+        }                                                                                                              \
     } while (false)
 
 static const std::vector<uint8_t> kCode = {
-    0x40, 0x53,
-    0x48, 0x83, 0xEC, 0x20,
-    0x48, 0x8B, 0x05, 0x10, 0x00, 0x00, 0x00,
-    0xB8, 0x37, 0x13, 0x00, 0x00,
-    0x85, 0xC0,
-    0x74, 0x05,
-    0xE8, 0x00, 0x01, 0x00, 0x00,
-    0x65, 0x48, 0x8B, 0x04, 0x25, 0x30, 0x00, 0x00, 0x00,
-    0x0F, 0x28, 0xC1,
-    0x48, 0x8D, 0x0D, 0x00, 0x02, 0x00, 0x00,
-    0x48, 0x83, 0xC4, 0x20,
-    0x5B,
-    0xC3,
-    0xCC, 0xCC,
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x05, 0x10, 0x00, 0x00, 0x00, 0xB8, 0x37, 0x13, 0x00, 0x00,
+    0x85, 0xC0, 0x74, 0x05, 0xE8, 0x00, 0x01, 0x00, 0x00, 0x65, 0x48, 0x8B, 0x04, 0x25, 0x30, 0x00, 0x00, 0x00,
+    0x0F, 0x28, 0xC1, 0x48, 0x8D, 0x0D, 0x00, 0x02, 0x00, 0x00, 0x48, 0x83, 0xC4, 0x20, 0x5B, 0xC3, 0xCC, 0xCC,
 };
 
 static constexpr uint64_t kBase = 0x140001000;
 
 static void TestSingle() {
-    crim::Instruction instr = crim::DecodeInstruction(std::span(kCode).subspan(6), kBase + 6);
+    crim::Instruction instr = crim::Decode(std::span(kCode).subspan(6), kBase + 6);
     CHECK(instr);
     CHECK(instr->Mnemonic() == Mnemonic::MOV);
     CHECK(instr->IsMnemonic(Mnemonic::MOV));
-    CHECK(instr->IsMnemonic({ Mnemonic::LEA, Mnemonic::MOV }));
+    CHECK(instr->IsMnemonic({Mnemonic::LEA, Mnemonic::MOV}));
     CHECK(instr->Length() == 7);
     CHECK(instr->MemoryTarget() == kBase + 6 + 7 + 0x10);
     CHECK(instr->MemoryTarget(1) == kBase + 6 + 7 + 0x10);
@@ -63,13 +52,26 @@ static void TestSingle() {
     }
     CHECK(visible == 2);
 
-    crim::Instruction invalid = crim::DecodeInstruction(std::span<const uint8_t>{}, 0);
+    crim::Instruction invalid = crim::Decode(std::span<const uint8_t>{}, 0);
     CHECK(!invalid);
     CHECK(invalid->Mnemonic() == Mnemonic::INVALID);
 }
 
+static std::vector<crim::Instruction> DecodeAll(std::span<const uint8_t> bytes, uint64_t ip, size_t count = SIZE_MAX) {
+    std::vector<crim::Instruction> result;
+    while (!bytes.empty() && result.size() < count) {
+        auto instruction = crim::Decode(bytes, ip);
+        if (!instruction)
+            break;
+        bytes = bytes.subspan(instruction.Length());
+        ip = instruction.NextIp();
+        result.push_back(instruction);
+    }
+    return result;
+}
+
 static void TestDecode() {
-    const std::vector<crim::Instruction> all = crim::DecodeInstructions(kCode, kBase);
+    const std::vector<crim::Instruction> all = DecodeAll(kCode, kBase);
     CHECK(all.size() == 15);
 
     CHECK(all[0].IsPush());
@@ -92,6 +94,34 @@ static void TestDecode() {
     CHECK(all[8]->ToString() == "movaps xmm0, xmm1");
 }
 
+static void TestReferences() {
+    const auto instructions = DecodeAll(kCode, kBase);
+    size_t expected = 0;
+    for (const auto& instruction : instructions) {
+        crim::References references;
+        CHECK(crim::Decode(instruction.Bytes(), instruction.Ip(), references));
+        CHECK(references.length == instruction.Length());
+        CHECK(references.mnemonic == instruction.Mnemonic());
+        CHECK(references.targets[0] == instruction.Operand(0).Target());
+        CHECK(references.targets[1] == instruction.Operand(1).Target());
+        expected += references.targets[0] || references.targets[1];
+    }
+    size_t visited = 0;
+    const auto consumed = crim::Decode(kCode, kBase, [&](uint64_t, const crim::References&) {
+        ++visited;
+        return true;
+    });
+    CHECK(consumed == kCode.size());
+    CHECK(visited == expected);
+    visited = 0;
+    CHECK(crim::Decode(kCode, kBase, [&](uint64_t, const crim::References&) {
+              ++visited;
+              return false;
+          }) == 13);
+    CHECK(visited == 1);
+    CHECK(crim::Decode(kCode, kBase, [](uint64_t, const crim::References&) { return true; }, 7) == 13);
+}
+
 static void TestInfo() {
     CHECK(crim::ToString(Mnemonic::MOVAPS) == "movaps");
     CHECK(crim::ToString(Mnemonic::IN) == "in");
@@ -103,22 +133,23 @@ static void TestInfo() {
     CHECK(crim::LargestEnclosing(Register::AL) == Register::RAX);
     CHECK(crim::IsSameRegister(Register::AX, Register::RAX));
     CHECK(crim::AllMnemonicsExcept(Mnemonic::MOV, Mnemonic::JMP).size() ==
-        static_cast<size_t>(Mnemonic::MAX_VALUE) - 2);
+          static_cast<size_t>(Mnemonic::MAX_VALUE) - 2);
 }
 
 static void TestLocal() {
     const uint64_t address = reinterpret_cast<uint64_t>(&GetCurrentProcessId);
-    crim::Instruction instr = crim::DecodeInstruction(address);
+    crim::Instruction instr = crim::Decode(address);
     CHECK(instr);
     CHECK(instr->Ip() == address);
 
-    const auto instructions = crim::DecodeInstructions(address, 4);
+    const auto instructions = DecodeAll(std::span(kCode), address, 4);
     CHECK(!instructions.empty());
 }
 
 int main() {
     TestSingle();
     TestDecode();
+    TestReferences();
     TestInfo();
     TestLocal();
 

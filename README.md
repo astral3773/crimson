@@ -5,7 +5,7 @@ A small C++ wrapper around [Zydis](https://github.com/zyantific/zydis) for x86-6
 ```cpp
 #include <crimson.h>
 
-crim::Instruction instr = crim::DecodeInstruction(address);
+crim::Instruction instr = crim::Decode(address);
 
 instr->Mnemonic();
 instr->IsMnemonic(Mnemonic::JMP);
@@ -45,7 +45,13 @@ int main() {
     // pretend the bytes live here
     const uint64_t base = 0x140001000;
 
-    for (auto& instr : crim::DecodeInstructions(code, base)) {
+    std::span<const uint8_t> bytes(code);
+    uint64_t ip = base;
+    while (!bytes.empty()) {
+        auto instr = crim::Decode(bytes, ip);
+        if (!instr) break;
+        bytes = bytes.subspan(instr.Length());
+        ip = instr.NextIp();
         std::printf("%llx  %s\n", instr->Ip(), instr->ToString().c_str());
 
         // where a call or jump lands
@@ -91,6 +97,18 @@ int main() {
 140001022  pop rbx
 140001023  ret
 ```
+
+## Reference scanning
+
+`Decode(bytes, ip, references)` fills a `crim::References` value with the instruction length,
+mnemonic, and resolved targets for its first two visible operands. Full operand information
+remains available through the single-instruction `Decode(bytes, ip)` overload.
+
+For buffered scans, `Decode(bytes, ip, callback, limit)` configures the decoder once and returns
+the number of consumed bytes. The callback receives `(address, const crim::References&)` only
+for instructions with nonzero resolved targets. Returning false stops the scan. Invalid bytes
+advance by one; `limit` bounds instruction start offsets while the full buffer remains available
+to finish a boundary instruction. Remote reads and buffer ownership belong to the caller.
 
 ## Building
 
